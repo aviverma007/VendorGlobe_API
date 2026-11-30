@@ -417,8 +417,9 @@ def _vg_map(banfns, d0, d1):
     out = {}
     for v in vg:
         epr = str(v.get("EPR_No") or "").strip()
-        if epr in banfns:
-            out[epr] = {k: v.get(k) for k in keep if v.get(k) not in (None, "", "NA", "None")}
+        for key in (epr, v.get("SAP_PR_No")):   # own number, or 'SAP PR: 81...' in the Scope
+            if key and key in banfns and key not in out:
+                out[key] = {k: v.get(k) for k in keep if v.get(k) not in (None, "", "NA", "None")}
     return out, None
 
 

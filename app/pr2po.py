@@ -21,6 +21,7 @@ Endpoints:
 """
 
 import os
+import re
 from datetime import date, timedelta
 
 from flask import jsonify, request
@@ -279,6 +280,24 @@ def _load_odata_po_headers():
         conn.close()
 
 
+_SAP_PR_RE = re.compile(r"SAP\s*PR\s*(?:No\.?|Number)?\s*[:#\-]?\s*(\d{10})", re.I)
+
+
+def _sap_pr_of(*texts):
+    """SAP PR number a QMS PR was raised against, when QMS gave it its own EPR number
+    (e.g. EPR 0000010191 with Scope 'SAP PR: 8160002814 Security Manpower ...')."""
+    for t in texts:
+        m = _SAP_PR_RE.search(str(t or ""))
+        if m:
+            return m.group(1)
+    return None
+
+
+def _z(x):
+    """number without leading zeros, for QMS numbers stored as 0000010191 vs 10191"""
+    return str(x or "").strip().lstrip("0")
+
+
 def _query_vg(startdate, enddate, epr_set, nfa_set=frozenset()):
     """VendorGlobe rows from the existing synced table: created in the
     window OR matching a SAP PR from the window (covers replication lag,
@@ -290,14 +309,20 @@ def _query_vg(startdate, enddate, epr_set, nfa_set=frozenset()):
         got = [d[0] for d in cur.description]
         out = []
         lo, hi = startdate, enddate + " 23:59:59"
+        z_eprs = {_z(e) for e in epr_set} - {""}
+        z_nfas = {_z(n) for n in nfa_set} - {""}
         for r in cur.fetchall():
             d = dict(zip(got, r))
             epr = str(d.get("EPR_No") or "").strip()
             created = str(d.get("PR_Created_Date") or "")
-            nfas = {str(d.get(c) or "").strip() for c in ("NFA_No", "ENFA_No")} - {""}
-            if (lo <= created <= hi) or (epr in epr_set) or (nfas & nfa_set):
-                out.append({c: (str(d[c]).strip() if d.get(c) is not None else None)
-                            for c in VG_COLS if c in d})
+            nfas = {_z(d.get(c)) for c in ("NFA_No", "ENFA_No")} - {""}
+            sap_no = _sap_pr_of(d.get("Scope"), d.get("Remarks"), d.get("Subject_Of_NFA"))
+            if (lo <= created <= hi) or (epr in epr_set) or (_z(epr) in z_eprs) \
+                    or (sap_no and sap_no in epr_set) or (nfas & z_nfas):
+                row = {c: (str(d[c]).strip() if d.get(c) is not None else None)
+                       for c in VG_COLS if c in d}
+                row["SAP_PR_No"] = sap_no
+                out.append(row)
         # The NFA TAT report does not contain every QMS PR (e.g. PRs the
         # report's own criteria exclude), while the plain PR report
         # (PRReportHistory, one row per PR_No) has them all. Fall back to
@@ -324,7 +349,9 @@ def _query_vg(startdate, enddate, epr_set, nfa_set=frozenset()):
                 if not epr or epr in have:
                     continue
                 created = g(d, "PR_Created_Date", "Created_Date", "PR_Date") or ""
-                if not ((lo <= created[:19] <= hi) or (epr in epr_set)):
+                sap_no = _sap_pr_of(g(d, "Scope", "PR_Description", "Description", "Short_Text"), g(d, "Remarks"))
+                if not ((lo <= created[:19] <= hi) or (epr in epr_set) or (_z(epr) in z_eprs)
+                        or (sap_no and sap_no in epr_set)):
                     continue
                 row = {c: None for c in VG_COLS}
                 row.update({
@@ -346,6 +373,7 @@ def _query_vg(startdate, enddate, epr_set, nfa_set=frozenset()):
                     "NFA_Pending_With": g(d, "NFA_Pending_With"),
                 })
                 row["VG_SRC"] = "pr_report"
+                row["SAP_PR_No"] = sap_no
                 out.append(row)
         except Exception:  # noqa: BLE001  (fallback table optional)
             pass
@@ -506,7 +534,8 @@ def register(app):
                         _t.sleep(0.5)
                         continue
                     raise
-            vg_eprs = {str(r.get("EPR_No") or "") for r in vg_window}
+            # QMS PRs carry the SAP PR either as their own number or in the Scope text ('SAP PR: 81...')
+            vg_eprs = {str(r.get("EPR_No") or "") for r in vg_window} | {r["SAP_PR_No"] for r in vg_window if r.get("SAP_PR_No")}
 
             sap_error = None
             sap_pr, sap_po = [], []
@@ -556,7 +585,7 @@ def register(app):
             #   are missing from the stale mirror still attach this way).
             odata = zp_po or _load_odata_po_headers()
             linked_ebeln = {e for r in sap_pr for e in (r.get("Ebelns") or [r.get("Ebeln")]) if e}
-            all_prs = epr_set | vg_eprs | {str(v.get("EPR_No") or "") for v in vg}
+            all_prs = epr_set | vg_eprs | {str(v.get("EPR_No") or "") for v in vg} | {v["SAP_PR_No"] for v in vg if v.get("SAP_PR_No")}
             merged = {p["EBELN"]: p for p in sap_po}
             for eb, h in odata.items():
                 if eb in linked_ebeln or any(b in all_prs for b in (h.get("BANFNS") or [h.get("BANFN")]) if b):
