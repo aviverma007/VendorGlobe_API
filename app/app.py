@@ -58,6 +58,16 @@ app = Flask(__name__)
 import pr2po  # noqa: E402
 pr2po.register(app)
 
+# Live PR -> PO from SAP /sap/zpr2po every 5 min -> PR2PO.dbo.SAP_PR2PO
+# (/pr2po/live, /pr2po/live/health, /pr2po/live/refresh)
+try:
+    import zpr2po_sync  # noqa: E402
+    zpr2po_sync.register(app)
+    _ZPR2PO_AVAILABLE = True
+except Exception as _e8:
+    _ZPR2PO_AVAILABLE = False
+    _ZPR2PO_IMPORT_ERROR = _e8
+
 # Collection dashboard (/collections/data, /collections/health) — reads
 # the CRM team's three Excel files straight from the shared folder.
 import collections_dash  # noqa: E402
@@ -1079,6 +1089,15 @@ if __name__ == "__main__":
             print(f"[sfdc_named_sync] Failed to start: {e}")
     else:
         print(f"[sfdc_named_sync] Not available ({_SFDC_NQ_IMPORT_ERROR})")
+
+    if _ZPR2PO_AVAILABLE:
+        try:
+            zpr2po_sync.start_background_thread()
+            print("[zpr2po_sync] live PR -> PO sync started (see /pr2po/live/health)")
+        except Exception as e:
+            print(f"[zpr2po_sync] Failed to start: {e}")
+    else:
+        print(f"[zpr2po_sync] Not available ({_ZPR2PO_IMPORT_ERROR})")
 
     if _PDRN_SYNC_AVAILABLE:
         try:

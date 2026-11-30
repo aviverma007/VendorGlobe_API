@@ -401,6 +401,21 @@ def _sync_freshness():
             out.setdefault("SAP_PR", {"rows": 0, "last_sync_age_s": None})
             out["SAP_PR"].update({"newest_pr_date": best[0], "newest_pr_age_days": best[1], "newest_pr_from": best[2]})
             out["pr_live"] = "ODATA_PR" in tables
+            # live SAP /sap/zpr2po table (zpr2po_sync, every 5 min) supersedes the Gateway OData
+            if "SAP_PR2PO" in tables:
+                cur.execute("SELECT COUNT(*), DATEDIFF(second, MAX(FETCHED_AT), SYSDATETIME()), "
+                            "MAX(CASE WHEN PR_DATE NOT LIKE '0000%' THEN PR_DATE END) FROM [dbo].[SAP_PR2PO]")
+                n, age, newest = cur.fetchone()
+                if n:
+                    out["source"], out["pr_live"] = "sap_zpr2po", True
+                    out["SAP_PR2PO"] = {"rows": n, "last_sync_age_s": age}
+                    if newest:
+                        from datetime import date as _d
+                        try:
+                            out["SAP_PR"].update({"newest_pr_date": newest[:10], "newest_pr_from": "SAP_PR2PO",
+                                                  "newest_pr_age_days": (_d.today() - _d.fromisoformat(newest[:10])).days})
+                        except ValueError:
+                            pass
         finally:
             conn.close()
     except Exception as e:  # noqa: BLE001
@@ -408,7 +423,12 @@ def _sync_freshness():
     # heartbeat of whichever loop is live — the true "synced X ago"
     try:
         from datetime import datetime as _dt
-        if mirror_on:
+        if out.get("source") == "sap_zpr2po":
+            import zpr2po_sync
+            iso = lambda v: _dt.fromisoformat(v) if isinstance(v, str) and v else v  # noqa: E731
+            st = {k: iso(v) if k in ("last_ok", "last_run", "last_full_ok", "last_error_at") else v
+                  for k, v in zpr2po_sync.STATUS.items()}
+        elif mirror_on:
             st = sap_sync.STATUS
         else:
             import odata_sync
@@ -416,7 +436,7 @@ def _sync_freshness():
         now = _dt.now()
         age = lambda t: int((now - t).total_seconds()) if t else None   # noqa: E731
         out["loop"] = {
-            "name": "sap_sync" if mirror_on else "odata_sync",
+            "name": "zpr2po_sync" if out.get("source") == "sap_zpr2po" else "sap_sync" if mirror_on else "odata_sync",
             "running": st.get("running"), "last_ok_age_s": age(st.get("last_ok")), "last_run_age_s": age(st.get("last_run")),
             "last_full_ok_age_s": age(st.get("last_full_ok")),
             "last_error": st.get("last_error"), "last_error_age_s": age(st.get("last_error_at")), "results": st.get("results"),
@@ -496,7 +516,15 @@ def register(app):
 
             # Live SAP OData PRs win over the stale SWDBIDB mirror,
             # keyed per line (Banfn, Bnfpo); mirror keeps pre-OData history.
-            odata_pr = _load_odata_pr(startdate, enddate, vg_eprs)
+            # SAP legs: the live /sap/zpr2po table (synced every 5 min) when it has data,
+            # else the old Gateway OData tables
+            zp_pr, zp_po = [], {}
+            try:
+                import zpr2po_sync
+                zp_pr, zp_po = zpr2po_sync.legacy(startdate, enddate, vg_eprs)
+            except Exception:  # noqa: BLE001
+                pass
+            odata_pr = zp_pr or _load_odata_pr(startdate, enddate, vg_eprs)
             if odata_pr:
                 live_keys = {(r.get("Banfn"), r.get("Bnfpo")) for r in odata_pr}
                 sap_pr = [r for r in sap_pr
@@ -509,12 +537,12 @@ def register(app):
             # - linked to a fetched PR line via Ebeln, or
             # - linked to any journey PR via Banfn (fresh POs whose PRs
             #   are missing from the stale mirror still attach this way).
-            odata = _load_odata_po_headers()
-            linked_ebeln = {r["Ebeln"] for r in sap_pr if r.get("Ebeln")}
+            odata = zp_po or _load_odata_po_headers()
+            linked_ebeln = {e for r in sap_pr for e in (r.get("Ebelns") or [r.get("Ebeln")]) if e}
             all_prs = epr_set | vg_eprs | {str(v.get("EPR_No") or "") for v in vg}
             merged = {p["EBELN"]: p for p in sap_po}
             for eb, h in odata.items():
-                if eb in linked_ebeln or (h.get("BANFN") and h["BANFN"] in all_prs):
+                if eb in linked_ebeln or any(b in all_prs for b in (h.get("BANFNS") or [h.get("BANFN")]) if b):
                     merged[eb] = h  # live SAP wins over the mirror
             sap_po_out = list(merged.values())
             banfn_present = any(h.get("BANFN") for h in odata.values())
@@ -526,6 +554,7 @@ def register(app):
                     "sap_pr_lines": len(sap_pr), "sap_po": len(sap_po_out),
                     "odata_po_headers": len(odata), "banfn_in_odata": banfn_present,
                     "odata_pr_lines": len(odata_pr),
+                    "sap_source": "zpr2po (live, every 5 min)" if zp_pr else "odata",
                     "vg_rows": len(vg), "sap_error": sap_error,
                     "sync": _sync_freshness(),
                 },
