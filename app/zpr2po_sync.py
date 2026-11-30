@@ -23,7 +23,7 @@ Settings (pdrn.env in the API folder or machine env, VG_ prefix):
   VG_ZPR2PO_INTERVAL_SECONDS   300
   VG_ZPR2PO_QUICK_MONTHS       2   (current + previous month every cycle)
   VG_ZPR2PO_FULL_EVERY         12  (full re-scan every N cycles)
-  VG_ZPR2PO_FROM               first day of the current fiscal year (April)
+  VG_ZPR2PO_FROM               2024-04-01 (older open PRs / POs keep their approvers and release strategy)
   VG_ZPR2PO_TIMEOUT            900 seconds per SAP call
 """
 
@@ -94,7 +94,7 @@ def settings():
         "interval": max(60, int(_env("ZPR2PO_INTERVAL_SECONDS", "300"))),
         "quick_months": max(1, int(_env("ZPR2PO_QUICK_MONTHS", "2"))),
         "full_every": max(1, int(_env("ZPR2PO_FULL_EVERY", "12"))),
-        "from": _env("ZPR2PO_FROM", _fy_start().isoformat()),
+        "from": _env("ZPR2PO_FROM", "2024-04-01"),
         "timeout": int(_env("ZPR2PO_TIMEOUT", "900")),
     }
 
@@ -418,6 +418,7 @@ def legacy(startdate, enddate, extra_prs):
             h = pos[r["EBELN"]] = {
                 "EBELN": r["EBELN"], "BADAT": r["PO_DATE"], "AEDAT": r["PO_REL_DATE"] or None,
                 "FRGZU": r["PO_FRGZU"], "FRGKE": "G" if r["PO_STATUS"] == "Released" else "",
+                "FRGGR": r["PO_FRGGR"], "FRGSX": r["PO_FRGSX"],
                 "PROCSTAT": r["PROCSTAT"], "LOEKZ": "X" if r["PO_CANCELLED"] == "X" else "",
                 "NAME1": r["VENDOR"], "LIFNR": r["LIFNR"], "BSART": r["PO_TYPE"], "EKGRP": r["EKGRP"],
                 "EKNAM": r["EKNAM"], "PLANT_DESC": r["PLANT_DESC"], "TXZ01": r["TXZ01"],
@@ -474,6 +475,7 @@ def legacy(startdate, enddate, extra_prs):
                 "Netwr": f"{float(r['PR_VALUE'] or 0):.2f}", "SRC": "zpr2po", "Procstat": r["BANPR"],
                 "Knttp": r["KNTTP"], "GONE": "0", "Ebakz": r["EBAKZ"],
                 "PrPendingWith": r["PR_PENDING_WITH"], "PrLevels": r["PR_LEVELS"], "PrDone": r["PR_LEVELS_DONE"],
+                "PrFrggr": r["PR_FRGGR"], "PrFrgst": r["PR_FRGST"],
                 "PrRelDate": r["PR_REL_DATE"], "PrRejDate": r["PR_REJ_DATE"], "PrRejection": r["PR_REJECTION"],
                 "PrAppr": _rel_all(r, "PR"), "Ebelns": [], "_in": False,
             }
