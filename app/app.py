@@ -472,6 +472,14 @@ def sappr_index():
     return _table_page("Live SAP PR Report", "/db/sappr")
 
 
+@app.route("/sappr2po")
+def sappr2po_index():
+    """One report for the live /sap/zpr2po feed: every PR line x PO line, all columns."""
+    import zpr2po_sync
+    return _table_page("Live SAP PR \u2192 PO Report", "/db/sappr2po",
+                       only_cols=[h for _, h in zpr2po_sync.HEADINGS])
+
+
 @app.route("/sappo")
 def sappo_index():
     return _table_page("Live SAP PO Report", "/db/sappo")
@@ -557,6 +565,17 @@ def db_sappr():
     try:
         rows = _pr2po_rows("ODATA_PR")
         return jsonify({"ok": True, "rows": rows, "count": len(rows), "source": "odata"})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 200
+
+
+@app.route("/db/sappr2po")
+def db_sappr2po():
+    """Live SAP PR -> PO rows (SAP_PR2PO, synced every 5 min from /sap/zpr2po), friendly headings."""
+    try:
+        import zpr2po_sync
+        rows = zpr2po_sync.report_rows()
+        return jsonify({"ok": True, "rows": rows, "count": len(rows), "source": "zpr2po"})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 200
 

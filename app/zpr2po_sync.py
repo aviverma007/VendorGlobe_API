@@ -302,6 +302,108 @@ def load_rows():
     return out
 
 
+# Report headings for /sappr2po (same names as scripts/pr2po_columns.py in the dashboard repo)
+HEADINGS = [
+    ('STAGE_NO', 'Stage No'),
+    ('STAGE', 'Current Stage'),
+    ('PENDING_WITH', 'Pending With'),
+    ('PENDING_SINCE', 'Pending Since'),
+    ('DAYS_PENDING', 'Days Pending'),
+    ('IS_DELETED', 'Deleted'),
+    ('PO_CANCELLED', 'PO Cancelled'),
+    ('BANFN', 'PR Number'),
+    ('BNFPO', 'PR Item'),
+    ('PR_TYPE', 'PR Type'),
+    ('PR_DATE', 'PR Date'),
+    ('PR_CREATED_ON', 'PR Created On'),
+    ('PR_CREATED_BY', 'PR Created By'),
+    ('AFNAM', 'Requisitioner'),
+    ('WERKS', 'Plant'),
+    ('PLANT_DESC', 'Plant Name'),
+    ('EKGRP', 'Purchasing Group'),
+    ('EKNAM', 'Purchasing Group Name'),
+    ('KNTTP', 'Account Assignment'),
+    ('MATNR', 'Material'),
+    ('TXZ01', 'Item Description'),
+    ('PR_QTY', 'PR Quantity'),
+    ('MEINS', 'Unit'),
+    ('PR_PRICE', 'PR Price'),
+    ('PR_VALUE', 'PR Value'),
+    ('BEDNR', 'Tracking No'),
+    ('PR_LOEKZ', 'PR Line Deleted'),
+    ('EBAKZ', 'PR Closed'),
+    ('BANPR', 'PR Status Code'),
+    ('PR_STATUS', 'PR Status'),
+    ('PR_FRGGR', 'PR Release Group'),
+    ('PR_FRGST', 'PR Release Strategy'),
+    ('PR_FRGZU', 'PR Release State'),
+    ('PR_LEVELS', 'PR Approval Levels'),
+    ('PR_LEVELS_DONE', 'PR Levels Approved'),
+    ('PR_PENDING_WITH', 'PR Pending With'),
+    ('PR_REL_DATE', 'PR Approved On'),
+    ('PR_REJ_DATE', 'PR Rejected On'),
+    ('PR_REJECTION', 'PR Rejection Reason'),
+    ('PR_APPR1', 'PR Approver L1'),
+    ('PR_APPR2', 'PR Approver L2'),
+    ('PR_APPR3', 'PR Approver L3'),
+    ('PR_APPR4', 'PR Approver L4'),
+    ('PR_APPR5', 'PR Approver L5'),
+    ('PR_APPR6', 'PR Approver L6'),
+    ('PR_APPR7', 'PR Approver L7'),
+    ('PR_APPR8', 'PR Approver L8'),
+    ('EBELN', 'PO Number'),
+    ('EBELP', 'PO Item'),
+    ('PO_TYPE', 'PO Type'),
+    ('PO_DATE', 'PO Date'),
+    ('PO_CREATED_BY', 'PO Created By'),
+    ('LIFNR', 'Vendor Code'),
+    ('VENDOR', 'Vendor Name'),
+    ('PO_LOEKZ', 'PO Line Deleted'),
+    ('ELIKZ', 'Delivery Completed'),
+    ('PO_QTY', 'PO Quantity'),
+    ('PO_PRICE', 'PO Price'),
+    ('PO_VALUE', 'PO Line Value'),
+    ('PO_TOTAL_VALUE', 'PO Total Value'),
+    ('WAERS', 'Currency'),
+    ('PROCSTAT', 'PO Status Code'),
+    ('PO_STATUS', 'PO Status'),
+    ('PO_FRGGR', 'PO Release Group'),
+    ('PO_FRGSX', 'PO Release Strategy'),
+    ('PO_FRGZU', 'PO Release State'),
+    ('PO_LEVELS', 'PO Approval Levels'),
+    ('PO_LEVELS_DONE', 'PO Levels Approved'),
+    ('PO_PENDING_WITH', 'PO Pending With'),
+    ('PO_REL_DATE', 'PO Approved On'),
+    ('PO_REJ_DATE', 'PO Rejected On'),
+    ('PO_REJECTION', 'PO Rejection Reason'),
+    ('PO_APPR1', 'PO Approver L1'),
+    ('PO_APPR2', 'PO Approver L2'),
+    ('PO_APPR3', 'PO Approver L3'),
+    ('PO_APPR4', 'PO Approver L4'),
+    ('PO_APPR5', 'PO Approver L5'),
+    ('PO_APPR6', 'PO Approver L6'),
+    ('PO_APPR7', 'PO Approver L7'),
+    ('PO_APPR8', 'PO Approver L8'),
+    ('QMS_PR_NO', 'QMS PR No'),
+    ('ENFA_NO', 'e-NFA No'),
+    ('GR_QTY', 'GR Quantity'),
+    ('GR_VALUE', 'GR Value'),
+    ('GR_LAST_DATE', 'Last GR Date'),
+    ('IR_QTY', 'Invoice Quantity'),
+    ('IR_VALUE', 'Invoice Value'),
+    ('IR_LAST_DATE', 'Last Invoice Date'),
+    ('PRS_IN_PO', 'PRs in this PO'),
+    ('PR_LIST_IN_PO', 'PR Numbers in this PO'),
+    ('POS_FOR_PR', 'POs for this PR'),
+    ('PO_LIST_FOR_PR', 'PO Numbers for this PR'),
+]
+
+
+def report_rows():
+    """SAP_PR2PO rows for the single 'SAP PR -> PO' report tab, keyed by friendly heading."""
+    return [{h: r.get(f) for f, h in HEADINGS} for r in load_rows()]
+
+
 def _vg_map(banfns, d0, d1):
     """QMS PR / NFA status per PR number from the VendorGlobe tables (best effort)."""
     try:
@@ -394,7 +496,7 @@ def _rel_all(r, p):
     return [r[f"{p}_APPR{i}"] for i in range(1, 9) if r[f"{p}_APPR{i}"]]
 
 
-def legacy(startdate, enddate, extra_prs):
+def legacy(startdate, enddate, extra_prs, extra_pos=frozenset()):
     """The SAP legs of /pr2po/data from SAP_PR2PO, in the field names the PR -> PO page already
     reads (SAP_PR line columns + SAP_PO header columns), plus the new live fields: real release
     dates, who the SAP release is pending with, approvers L1-L8, GR / invoice, PRs in a PO.
@@ -457,7 +559,7 @@ def legacy(startdate, enddate, extra_prs):
             h[k] = f"{h[k]:.2f}"
 
     # PR lines (one per PR item; its POs come through the headers' BANFNS)
-    po_in_win = {e for e, h in pos.items() if inwin(h["BADAT"]) or inwin(h["AEDAT"] or "")}
+    po_in_win = {e for e, h in pos.items() if inwin(h["BADAT"]) or inwin(h["AEDAT"] or "") or e in extra_pos}
     prl = {}
     for r in rows:
         if not r["BANFN"]:

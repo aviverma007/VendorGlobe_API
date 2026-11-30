@@ -279,7 +279,7 @@ def _load_odata_po_headers():
         conn.close()
 
 
-def _query_vg(startdate, enddate, epr_set):
+def _query_vg(startdate, enddate, epr_set, nfa_set=frozenset()):
     """VendorGlobe rows from the existing synced table: created in the
     window OR matching a SAP PR from the window (covers replication lag,
     and VendorGlobe-only PRs that never came from SAP)."""
@@ -294,7 +294,8 @@ def _query_vg(startdate, enddate, epr_set):
             d = dict(zip(got, r))
             epr = str(d.get("EPR_No") or "").strip()
             created = str(d.get("PR_Created_Date") or "")
-            if (lo <= created <= hi) or (epr in epr_set):
+            nfas = {str(d.get(c) or "").strip() for c in ("NFA_No", "ENFA_No")} - {""}
+            if (lo <= created <= hi) or (epr in epr_set) or (nfas & nfa_set):
                 out.append({c: (str(d[c]).strip() if d.get(c) is not None else None)
                             for c in VG_COLS if c in d})
         # The NFA TAT report does not contain every QMS PR (e.g. PRs the
@@ -521,17 +522,33 @@ def register(app):
             zp_pr, zp_po = [], {}
             try:
                 import zpr2po_sync
-                zp_pr, zp_po = zpr2po_sync.legacy(startdate, enddate, vg_eprs)
+                # every PR / PO the page shows (window, QMS, or old mirror) gets its live row,
+                # whatever its date - so mirror-only PRs also get release levels / pending-with
+                mirror_prs = {str(r.get("Banfn") or "") for r in sap_pr}
+                mirror_pos = {str(r.get("Ebeln") or "") for r in sap_pr} | {str(p.get("EBELN") or "") for p in sap_po}
+                zp_pr, zp_po = zpr2po_sync.legacy(startdate, enddate, vg_eprs | mirror_prs, mirror_pos)
             except Exception:  # noqa: BLE001
                 pass
             odata_pr = zp_pr or _load_odata_pr(startdate, enddate, vg_eprs)
             if odata_pr:
-                live_keys = {(r.get("Banfn"), r.get("Bnfpo")) for r in odata_pr}
+                nk = lambda r: (str(r.get("Banfn") or ""), str(r.get("Bnfpo") or "").lstrip("0"))  # noqa: E731
+                live_keys = {nk(r) for r in odata_pr}
+                live_prs = {k[0] for k in live_keys}
+                # live wins per line; a PR the live feed has drops all its mirror lines
                 sap_pr = [r for r in sap_pr
-                          if (r.get("Banfn"), r.get("Bnfpo")) not in live_keys] + odata_pr
+                          if nk(r) not in live_keys and nk(r)[0] not in live_prs] + odata_pr
 
             epr_set = {r["Banfn"] for r in sap_pr if r.get("Banfn")}
-            vg = _query_vg(startdate, enddate, epr_set)
+            # QMS PR / NFA numbers SAP keeps on the PO (QMS_PR_NO, ENFA_NO) also link VendorGlobe
+            pr_ebelns = {e for r in sap_pr for e in (r.get("Ebelns") or [r.get("Ebeln")]) if e}
+            qms_nos, nfa_nos = set(), set()
+            for eb, h in (zp_po or {}).items():
+                if eb in pr_ebelns or any(b in epr_set for b in (h.get("BANFNS") or []) if b):
+                    if h.get("QMS_PR_NO"):
+                        qms_nos.add(str(h["QMS_PR_NO"]).strip())
+                    if h.get("ENFA_NO"):
+                        nfa_nos.add(str(h["ENFA_NO"]).strip())
+            vg = _query_vg(startdate, enddate, epr_set | qms_nos, nfa_nos)
 
             # Merge live SAP OData POs over the (stale) SWDBIDB mirror:
             # - linked to a fetched PR line via Ebeln, or
