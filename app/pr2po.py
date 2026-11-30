@@ -513,13 +513,42 @@ def register(app):
         ok = status["pr2po_db"] == "ok" and status["vg_db"] == "ok"
         return jsonify({"ok": ok, **status})
 
+    import threading as _th
+    import time as _time
+    from flask import Response as _Resp
+    _data_cache, _data_lock = {}, _th.Lock()
+
     @app.route("/pr2po/data")
     def pr2po_data():
+        """Cached for 2 minutes per date range (and per SAP sync); only one build runs at a
+        time - other requests wait for it and reuse the result instead of jamming the API."""
+        enddate = request.args.get("enddate") or date.today().isoformat()
+        startdate = request.args.get("startdate") or (date.today() - timedelta(days=90)).isoformat()
         try:
-            enddate = request.args.get("enddate") or date.today().isoformat()
-            startdate = request.args.get("startdate") or (
-                date.today() - timedelta(days=90)
-            ).isoformat()
+            import zpr2po_sync
+            ver = zpr2po_sync._VER[0]
+        except Exception:  # noqa: BLE001
+            ver = 0
+        key = (startdate, enddate)
+        hit = _data_cache.get(key)
+        if hit and hit[0] == ver and _time.time() - hit[1] < 120:
+            return _Resp(hit[2], mimetype="application/json")
+        with _data_lock:
+            hit = _data_cache.get(key)
+            if hit and hit[0] == ver and _time.time() - hit[1] < 120:
+                return _Resp(hit[2], mimetype="application/json")
+            resp = _pr2po_data_build(startdate, enddate)
+            if isinstance(resp, tuple):          # error path: (jsonify(...), 200) - not cached
+                return resp
+            body = resp.get_data()
+            if True:
+                if len(_data_cache) > 20:
+                    _data_cache.clear()
+                _data_cache[key] = (ver, _time.time(), body)
+            return _Resp(body, mimetype="application/json")
+
+    def _pr2po_data_build(startdate, enddate):
+        try:
 
             # VendorGlobe first: its window EPRs widen the SAP fetch
             # (two-way match), then the SAP PR set widens VG in return.

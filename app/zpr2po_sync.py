@@ -221,6 +221,7 @@ def _cycle(full):
         STATUS.update(running=True, last_run=datetime.now().isoformat(timespec="seconds"))
         try:
             msg = sync_once(full=full)
+            _bump()
             now = datetime.now().isoformat(timespec="seconds")
             STATUS.update(last_ok=now, last_message=msg, last_error=None)
             if full:
@@ -240,7 +241,9 @@ def run_forever():
         STATUS["enabled"] = s["enabled"]
         STATUS["configured"] = bool(s["user"] and s["password"])
         if s["enabled"] and STATUS["configured"]:
-            full = cycle % s["full_every"] == 0 or STATUS["last_full_ok"] is None
+            # a restart starts with a quick sync (the table keeps its data); the full reload
+            # from ZPR2PO_FROM follows on its normal schedule - or now if the table is empty
+            full = (cycle > 0 and cycle % s["full_every"] == 0) or not _has_rows()
             _cycle(full)
             cycle += 1
             STATUS["cycle"] = cycle
@@ -255,6 +258,48 @@ def start_background_thread():
 
 
 # ---------------- read side ----------------
+
+# Everything below reads SAP_PR2PO once per sync (version bumps after each cycle) and keeps it
+# in memory; concurrent requests wait for the one load in progress instead of each loading again.
+_VER = [0]
+_cache_lock = threading.RLock()   # re-entrant: the report build reads cached_rows() inside
+_CACHE = {}
+
+
+def _bump():
+    _VER[0] += 1
+
+
+def _has_rows():
+    try:
+        c = _conn()
+        try:
+            cur = c.cursor()
+            cur.execute(f"IF OBJECT_ID('dbo.{TABLE}') IS NULL SELECT 0 ELSE SELECT COUNT(*) FROM (SELECT TOP 1 1 x FROM dbo.{TABLE}) t")
+            return bool(cur.fetchone()[0])
+        finally:
+            c.close()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _cached(name, build):
+    """build() once per sync version; one builder at a time, others wait and reuse."""
+    v = _VER[0]
+    hit = _CACHE.get(name)
+    if hit and hit[0] == v:
+        return hit[1]
+    with _cache_lock:
+        hit = _CACHE.get(name)
+        if hit and hit[0] == v:
+            return hit[1]
+        val = build()
+        _CACHE[name] = (v, val)
+        return val
+
+
+def cached_rows():
+    return _cached("rows", load_rows)
 
 def _num(v):
     try:
@@ -401,7 +446,22 @@ HEADINGS = [
 
 def report_rows():
     """SAP_PR2PO rows for the single 'SAP PR -> PO' report tab, keyed by friendly heading."""
-    return [{h: r.get(f) for f, h in HEADINGS} for r in load_rows()]
+    return [{h: r.get(f) for f, h in HEADINGS} for r in cached_rows()]
+
+
+def report_payload():
+    """The report as gzipped compact JSON {cols, data:[[...]]} - built once per sync.
+    (58k rows x 92 columns as objects was ~100+ MB per request and every open report
+    tab re-fetched it each minute, which jammed the API.)"""
+    def build():
+        import gzip
+        import json
+        cols = [h for _, h in HEADINGS]
+        data = [[r.get(f) for f, _ in HEADINGS] for r in cached_rows()]
+        body = json.dumps({"ok": True, "cols": cols, "data": data, "count": len(data),
+                           "source": "zpr2po"}, default=str, separators=(",", ":")).encode()
+        return gzip.compress(body, 5)
+    return _cached("report_gz", build)
 
 
 def _vg_map(banfns, d0, d1):
@@ -503,7 +563,7 @@ def legacy(startdate, enddate, extra_prs, extra_pos=frozenset()):
     dates, who the SAP release is pending with, approvers L1-L8, GR / invoice, PRs in a PO.
     Returns (pr_lines, po_headers{EBELN: header}); ([], {}) when the table is empty / missing."""
     try:
-        rows = load_rows()
+        rows = cached_rows()
     except Exception:  # noqa: BLE001
         return [], {}
     if not rows:

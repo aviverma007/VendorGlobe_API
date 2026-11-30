@@ -289,6 +289,7 @@ async function load(){
     const res = await fetch(DATA_URL);
     const data = await res.json();
     let rows = data.rows || data.value || (Array.isArray(data)?data:[]);
+    if (data.cols && data.data) rows = data.data.map(a => { const o = {}; data.cols.forEach((c,i) => o[c] = a[i]); return o; });
     // fixed filters (e.g. Returned view)
     for(const [k,v] of Object.entries(FIXED_FILTERS)) rows = rows.filter(r => String(r[k]??'').trim().toLowerCase() === v.toLowerCase());
     rawRows = rows;
@@ -449,9 +450,9 @@ def health():
         return jsonify(out), 503
 
 
-def _table_page(title, data_url, only_cols=None, fixed_filters=None):
+def _table_page(title, data_url, only_cols=None, fixed_filters=None, refresh_seconds=None):
     return render_template_string(
-        INDEX_HTML, refresh_seconds=REFRESH_SECONDS, title=title,
+        INDEX_HTML, refresh_seconds=refresh_seconds or REFRESH_SECONDS, title=title,
         data_url=data_url, only_cols=only_cols or [],
         fixed_filters=fixed_filters or {},
     )
@@ -477,7 +478,7 @@ def sappr2po_index():
     """One report for the live /sap/zpr2po feed: every PR line x PO line, all columns."""
     import zpr2po_sync
     return _table_page("Live SAP PR \u2192 PO Report", "/db/sappr2po",
-                       only_cols=[h for _, h in zpr2po_sync.HEADINGS])
+                       only_cols=[h for _, h in zpr2po_sync.HEADINGS], refresh_seconds=300)
 
 
 @app.route("/sappo")
@@ -574,8 +575,9 @@ def db_sappr2po():
     """Live SAP PR -> PO rows (SAP_PR2PO, synced every 5 min from /sap/zpr2po), friendly headings."""
     try:
         import zpr2po_sync
-        rows = zpr2po_sync.report_rows()
-        return jsonify({"ok": True, "rows": rows, "count": len(rows), "source": "zpr2po"})
+        from flask import Response
+        return Response(zpr2po_sync.report_payload(), mimetype="application/json",
+                        headers={"Content-Encoding": "gzip", "Cache-Control": "no-cache"})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 200
 
