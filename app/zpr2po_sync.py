@@ -464,6 +464,73 @@ def report_payload():
     return _cached("report_gz", build)
 
 
+# ---------------- Open PR / Unreleased PR reports (same layout as the manual 30-11 Excel lists) ----
+
+BANPR_TXT = {"01": "01 - NOT EDITED", "02": "02 - ACTIVE", "03": "03 - IN RELEASE",
+             "04": "04 - RELEASE REFUSED", "05": "05 - RELEASE COMPLETED", "08": "08 - REJECTED"}
+_OPENPR = {}
+_openpr_lock = threading.Lock()
+
+
+def _blank(x):
+    return x in (None, "", "0", 0, False, "N", "No") or str(x).strip() in ("", "-", "0000-00-00")
+
+
+def open_pr_reports():
+    """{'unreleased': [...], 'open': [...]} - one row per PR line, built from the live SAP_PR2PO rows.
+    Unreleased = PR line in release (BANPR 03), not deleted / closed.
+    Open       = PR line fully released (BANPR 05), not deleted / closed, no live PO line yet.
+    QMS status / assignee come from VendorGlobe (by EPR = PR number, or 'SAP PR: ...' in Scope).
+    Cached per sync for 2 minutes."""
+    import time as _t
+    v = _VER[0]
+    hit = _OPENPR.get("x")
+    if hit and hit[0] == v and _t.time() - hit[1] < 120:
+        return hit[2]
+    with _openpr_lock:
+        hit = _OPENPR.get("x")
+        if hit and hit[0] == v and _t.time() - hit[1] < 120:
+            return hit[2]
+        lines = {}
+        for r in cached_rows():
+            if not _blank(r.get("PR_LOEKZ")) or not _blank(r.get("EBAKZ")):   # PR line deleted / closed
+                continue
+            banpr = str(r.get("BANPR") or "").strip().zfill(2) if r.get("BANPR") not in (None, "") else ""
+            if banpr not in ("03", "05"):
+                continue
+            k = (str(r.get("BANFN") or ""), str(r.get("BNFPO") or "").lstrip("0"))
+            cur = lines.setdefault(k, {"r": r, "banpr": banpr, "pos": set()})
+            if r.get("EBELN") and _blank(r.get("PO_LOEKZ")):
+                cur["pos"].add(str(r["EBELN"]))
+        banfns = {k[0] for k in lines}
+        today = date.today()
+        vg, _err = _vg_map(banfns, (today - timedelta(days=900)).isoformat(), today.isoformat())
+        unrel, opn = [], []
+        for (banfn, item), x in sorted(lines.items(), key=lambda kv: (kv[0][0], int(kv[0][1] or 0))):
+            r, q = x["r"], vg.get(banfn, {})
+            base = {"EKGRP": r.get("EKGRP")}   # dashboard maps EKGRP to Project / Non-project
+            if x["banpr"] == "03":
+                unrel.append({**base,
+                              "PURCHASE REQUISITION": banfn, "CREATED BY": r.get("PR_CREATED_BY"),
+                              "SHORT TEXT": r.get("TXZ01"), "PLANT DESCRIPTION": r.get("PLANT_DESC"),
+                              "PURCHASING DEPARTMENT": r.get("EKNAM"), "REQUISITIONER": r.get("AFNAM"),
+                              "REQUISITION DATE": r.get("PR_DATE"), "PENDING WITH": r.get("PR_PENDING_WITH"),
+                              "PROCESSING STATE": BANPR_TXT.get("03"), "DAYS PENDING": r.get("DAYS_PENDING")})
+            elif not x["pos"]:
+                opn.append({**base,
+                            "PURCHASE REQUISITION": banfn, "ITEM OF REQUISITION": item,
+                            "REQUISITIONER": r.get("AFNAM"), "SHORT TEXT": r.get("TXZ01"),
+                            "PLANT DESCRIPTION": r.get("PLANT_DESC"), "PURCHASING DEPARTMENT": r.get("EKNAM"),
+                            "PO NO": None, "CLOSE STATUS": "Open",
+                            "REQUISITION DATE": r.get("PR_DATE"), "TRACKING NUMBER": r.get("BEDNR"),
+                            "PROCESSING STATE": BANPR_TXT.get("05"), "CREATED BY": r.get("PR_CREATED_BY"),
+                            "QMS STATUS": q.get("PRH_Status_Desc"), "ASSIGN TO": q.get("assignee_name"),
+                            "NFA STATUS": q.get("NFA_Status_Desc"), "DAYS PENDING": r.get("DAYS_PENDING")})
+        out = {"unreleased": unrel, "open": opn, "vg_error": _err}
+        _OPENPR["x"] = (v, _t.time(), out)
+        return out
+
+
 def _vg_map(banfns, d0, d1):
     """QMS PR / NFA status per PR number from the VendorGlobe tables (best effort)."""
     try:
@@ -473,7 +540,7 @@ def _vg_map(banfns, d0, d1):
         return {}, str(e)[:200]
     keep = ("PRH_Status_Desc", "PR_Pending_With", "PR_Pending_Since", "Project_Name", "PRH_Category_Name",
             "NFA_No", "ENFA_No", "NFA_Status_Desc", "NFA_Pending_With", "NFA_Pending_Since",
-            "NFA_Created_Date", "ENFA_Date", "Vendor_Name", "Amount_Including_Tax")
+            "NFA_Created_Date", "ENFA_Date", "Vendor_Name", "Amount_Including_Tax", "assignee_name")
     out = {}
     for v in vg:
         epr = str(v.get("EPR_No") or "").strip()
@@ -519,6 +586,15 @@ def register(app):
                             "vg": vg})
         except Exception as e:  # noqa: BLE001
             return jsonify({"ok": False, "error": str(e)}), 200
+
+    @app.route("/pr2po/openpr")
+    def pr2po_openpr():
+        """Open PR + Unreleased PR report rows for the dashboard's Reports section."""
+        try:
+            d = open_pr_reports()
+            return jsonify({"ok": True, "as_on": STATUS.get("last_ok"), **d})
+        except Exception as e:  # noqa: BLE001
+            return jsonify({"ok": False, "error": str(e)[:300]}), 200
 
     @app.route("/pr2po/live/health")
     def pr2po_live_health():
