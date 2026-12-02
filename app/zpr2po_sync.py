@@ -477,9 +477,11 @@ def _blank(x):
 
 
 def open_pr_reports():
-    """{'unreleased': [...], 'open': [...]} - one row per PR line, built from the live SAP_PR2PO rows.
-    Unreleased = PR line in release (BANPR 03), not deleted / closed.
-    Open       = PR line fully released (BANPR 05), not deleted / closed, no live PO line yet.
+    """{'unreleased': [...], 'open': [...]} - ONE ROW PER PR, built from the live SAP_PR2PO rows.
+    A PR with any closed line (EBAKZ = X) is left out of both lists; deleted lines are ignored.
+    Unreleased = PR with a line still in release (BANPR 03).
+    Open       = otherwise, PR with a fully released line (BANPR 05) that has no live PO line yet
+                 (ITEM OF REQUISITION lists those open items; PO NO shows POs on its other lines).
     QMS status / assignee come from VendorGlobe (by EPR = PR number, or 'SAP PR: ...' in Scope).
     Cached per sync for 2 minutes."""
     import time as _t
@@ -491,41 +493,64 @@ def open_pr_reports():
         hit = _OPENPR.get("x")
         if hit and hit[0] == v and _t.time() - hit[1] < 120:
             return hit[2]
-        lines = {}
+        # one entry per PR, with its (non-deleted) lines
+        prs = {}
         for r in cached_rows():
-            if not _blank(r.get("PR_LOEKZ")) or not _blank(r.get("EBAKZ")):   # PR line deleted / closed
+            if not _blank(r.get("PR_LOEKZ")):          # deleted PR line: ignore it
                 continue
-            banpr = str(r.get("BANPR") or "").strip().zfill(2) if r.get("BANPR") not in (None, "") else ""
-            if banpr not in ("03", "05"):
+            banfn = str(r.get("BANFN") or "")
+            if not banfn:
                 continue
-            k = (str(r.get("BANFN") or ""), str(r.get("BNFPO") or "").lstrip("0"))
-            cur = lines.setdefault(k, {"r": r, "banpr": banpr, "pos": set()})
+            item = str(r.get("BNFPO") or "").lstrip("0")
+            p = prs.setdefault(banfn, {"lines": {}, "closed": False})
+            if not _blank(r.get("EBAKZ")):             # any closed (X) line closes the PR for these lists
+                p["closed"] = True
+            ln = p["lines"].setdefault(item, {"r": r, "pos": set()})
             if r.get("EBELN") and _blank(r.get("PO_LOEKZ")):
-                cur["pos"].add(str(r["EBELN"]))
-        banfns = {k[0] for k in lines}
+                ln["pos"].add(str(r["EBELN"]))
+        code = lambda r: str(r.get("BANPR") or "").strip().zfill(2) if r.get("BANPR") not in (None, "") else ""  # noqa: E731
         today = date.today()
-        vg, _err = _vg_map(banfns, (today - timedelta(days=900)).isoformat(), today.isoformat())
+        vg, _err = _vg_map(set(prs), (today - timedelta(days=900)).isoformat(), today.isoformat())
         unrel, opn = [], []
-        for (banfn, item), x in sorted(lines.items(), key=lambda kv: (kv[0][0], int(kv[0][1] or 0))):
-            r, q = x["r"], vg.get(banfn, {})
-            base = {"EKGRP": r.get("EKGRP")}   # dashboard maps EKGRP to Project / Non-project
-            if x["banpr"] == "03":
-                unrel.append({**base,
-                              "PURCHASE REQUISITION": banfn, "CREATED BY": r.get("PR_CREATED_BY"),
-                              "SHORT TEXT": r.get("TXZ01"), "PLANT DESCRIPTION": r.get("PLANT_DESC"),
-                              "PURCHASING DEPARTMENT": r.get("EKNAM"), "REQUISITIONER": r.get("AFNAM"),
-                              "REQUISITION DATE": r.get("PR_DATE"), "PENDING WITH": r.get("PR_PENDING_WITH"),
-                              "PROCESSING STATE": BANPR_TXT.get("03"), "DAYS PENDING": r.get("DAYS_PENDING")})
-            elif not x["pos"]:
-                opn.append({**base,
-                            "PURCHASE REQUISITION": banfn, "ITEM OF REQUISITION": item,
-                            "REQUISITIONER": r.get("AFNAM"), "SHORT TEXT": r.get("TXZ01"),
-                            "PLANT DESCRIPTION": r.get("PLANT_DESC"), "PURCHASING DEPARTMENT": r.get("EKNAM"),
-                            "PO NO": None, "CLOSE STATUS": "Open",
-                            "REQUISITION DATE": r.get("PR_DATE"), "TRACKING NUMBER": r.get("BEDNR"),
-                            "PROCESSING STATE": BANPR_TXT.get("05"), "CREATED BY": r.get("PR_CREATED_BY"),
+        for banfn in sorted(prs):
+            p = prs[banfn]
+            if p["closed"]:
+                continue
+            items = sorted(p["lines"].items(), key=lambda kv: int(kv[0] or 0))
+            inrel = [(i, ln) for i, ln in items if code(ln["r"]) == "03"]
+            openl = [(i, ln) for i, ln in items if code(ln["r"]) == "05" and not ln["pos"]]
+            all_pos = sorted({e for _, ln in items for e in ln["pos"]})
+            q = vg.get(banfn, {})
+
+            def first(lst, f):
+                return next((ln["r"].get(f) for _, ln in lst if ln["r"].get(f) not in (None, "")), None)
+
+            def text(lst):
+                t = first(lst, "TXZ01") or ""
+                return f"{t} (+{len(lst) - 1} more)" if len(lst) > 1 else t
+
+            def days(lst):
+                ds = [ln["r"].get("DAYS_PENDING") for _, ln in lst if isinstance(ln["r"].get("DAYS_PENDING"), (int, float))]
+                return max(ds) if ds else None
+            if inrel:
+                unrel.append({"EKGRP": first(inrel, "EKGRP"),
+                              "PURCHASE REQUISITION": banfn, "LINE ITEMS": len(inrel),
+                              "CREATED BY": first(inrel, "PR_CREATED_BY"), "SHORT TEXT": text(inrel),
+                              "PLANT DESCRIPTION": first(inrel, "PLANT_DESC"), "PURCHASING DEPARTMENT": first(inrel, "EKNAM"),
+                              "REQUISITIONER": first(inrel, "AFNAM"), "REQUISITION DATE": first(inrel, "PR_DATE"),
+                              "PENDING WITH": first(inrel, "PR_PENDING_WITH"),
+                              "PROCESSING STATE": BANPR_TXT["03"], "DAYS PENDING": days(inrel)})
+            elif openl:
+                opn.append({"EKGRP": first(openl, "EKGRP"),
+                            "PURCHASE REQUISITION": banfn, "ITEM OF REQUISITION": ", ".join(i for i, _ in openl),
+                            "LINE ITEMS": len(openl),
+                            "REQUISITIONER": first(openl, "AFNAM"), "SHORT TEXT": text(openl),
+                            "PLANT DESCRIPTION": first(openl, "PLANT_DESC"), "PURCHASING DEPARTMENT": first(openl, "EKNAM"),
+                            "PO NO": ", ".join(all_pos) or None, "CLOSE STATUS": "Open",
+                            "REQUISITION DATE": first(openl, "PR_DATE"), "TRACKING NUMBER": first(openl, "BEDNR"),
+                            "PROCESSING STATE": BANPR_TXT["05"], "CREATED BY": first(openl, "PR_CREATED_BY"),
                             "QMS STATUS": q.get("PRH_Status_Desc"), "ASSIGN TO": q.get("assignee_name"),
-                            "NFA STATUS": q.get("NFA_Status_Desc"), "DAYS PENDING": r.get("DAYS_PENDING")})
+                            "NFA STATUS": q.get("NFA_Status_Desc"), "DAYS PENDING": days(openl)})
         out = {"unreleased": unrel, "open": opn, "vg_error": _err}
         _OPENPR["x"] = (v, _t.time(), out)
         return out
