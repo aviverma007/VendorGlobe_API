@@ -45,7 +45,7 @@ SAP_PR_COLS = [
 VG_COLS = [
     "EPR_No", "Is_Sap_Pr", "Project_Name", "PRH_Category_Name",
     "PRH_Sub_Category_Name", "Scope", "PR_Budget",
-    "PR_Created_Date", "PRN_Date", "PRH_Status", "PRH_Status_Desc",
+    "PR_Created_Date", "PRN_Date", "Replication_Date", "PRH_Status", "PRH_Status_Desc",
     "PR_Pending_With", "PR_Pending_Since",
     "Validator_One", "Validator_One_Date", "Validator_Two", "Validator_Two_Date",
     "CP_Team", "CP_Team_Date", "PR_Assigners", "Assignee_Team_Date",
